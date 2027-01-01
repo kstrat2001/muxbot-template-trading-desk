@@ -33,12 +33,12 @@ export const TEAM = {
   bots: [
     { role: 'market-analyst', name: 'Market Analyst', does: 'Reads the prices after each check and says what moved.' },
     { role: 'risk-watch', name: 'Risk Watch', does: 'Says whether the desk is close to its limits and what to watch.' },
-    { role: 'reviewer', name: 'Reviewer', does: 'Looks back over the day’s trades once a day.' },
+    { role: 'desk-reviewer', name: 'Reviewer', does: 'Looks back over the day’s trades once a day.' },
   ],
   steps: [
     { id: 'market', bot: 'market-analyst' },
     { id: 'risk', bot: 'risk-watch', after: ['market'] },
-    { id: 'review', bot: 'reviewer', every: 'day' },
+    { id: 'review', bot: 'desk-reviewer', every: 'day' },
   ],
   schedule: { every: 'hour' },
   dashboard: '/api/dashboard',
