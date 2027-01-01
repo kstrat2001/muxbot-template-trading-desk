@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0",
+  "id": "market-analyst",
+  "extends": "advisor",
+  "description": "Reads the desk's prices after each check and says what moved."
+}
