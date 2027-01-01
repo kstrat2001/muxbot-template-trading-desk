@@ -17,6 +17,16 @@ const WARM_UP = 8 * DAY
 const STARTING_BALANCE = 100_000
 const MOST_HOURS_A_TICK = 24 * 90
 const KEEP = { trades: 2000, equity: 10_000, feed: 200, answers: 50 }
+// Kept well under the 1 MB dashboard and 64 KB brief limits (TEAM.md).
+const QUOTED = 1000
+const MOST_BRIEF = 64 * 1024
+
+/** A time as sent, ISO 8601 with a zone, back as UTC; else null. */
+export function isoTime(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(value)) return null
+  const t = Date.parse(value)
+  return Number.isNaN(t) ? null : new Date(t).toISOString()
+}
 
 export const TEAM = {
   schema: SCHEMA,
@@ -78,12 +88,21 @@ export class Desk {
     this.engine = Engine.restore(state.engine)
   }
 
-  async save() {
-    await mkdir(this.dataDir, { recursive: true })
-    const tmp = `${this.file}.tmp`
-    this.state.engine = this.engine.state
-    await writeFile(tmp, JSON.stringify(this.state))
-    await rename(tmp, this.file)
+  #saving = Promise.resolve()
+  #writes = 0
+
+  /** Saves one at a time, each the state as it is then, through its own temporary file. */
+  save() {
+    const write = async () => {
+      await mkdir(this.dataDir, { recursive: true })
+      const tmp = `${this.file}.${process.pid}.${++this.#writes}.tmp`
+      this.state.engine = this.engine.state
+      await writeFile(tmp, JSON.stringify(this.state))
+      await rename(tmp, this.file)
+    }
+    const done = this.#saving.then(write, write)
+    this.#saving = done.catch(() => {})
+    return done
   }
 
   /** The first tick starts the desk at that hour, after a week of prices to learn from. */
@@ -156,6 +175,7 @@ export class Desk {
     if (step.every === 'day' ? asked && Math.floor(asked / DAY) === Math.floor(st.through / DAY) : asked === st.through) {
       return { schema: SCHEMA, skip: step.every === 'day' ? 'Already reviewed today.' : 'Nothing new since the last check.' }
     }
+    const before = st.asked[stepId]
     st.asked[stepId] = st.through
     const s = st.strategy
     const f = this.#figures()
@@ -172,10 +192,11 @@ export class Desk {
     } else if (stepId === 'risk') {
       const unclear = s.unclearNews === 'pause' ? 'say you would advise pausing new buys' : 'say the desk can carry on'
       lines.push(`Task: say whether the desk is close to its limits. Flag any coin that moved more than ${s.askMovePercent}% in a day; if you can't tell why, ${unclear}.${note} You only advise: you can't trade, pause or change a limit.`)
+      lines.push('Moves: ' + this.#recentMoves(24).map((m) => `${m.coin} ${usd(m.price)} (${pct(m.change)} in 24 hours)`).join('; ') + '.')
       lines.push(`Limits: at most ${s.maxPerCoinPercent}% of the account in one coin, ${Math.round(s.maxHeldMultiple * 100)}% for all coins together, buying stops at a ${s.lossLimitPercent}% fall from the highest value.`)
       lines.push(account)
       const market = st.answers.market?.at(-1)
-      if (market?.answer) lines.push(`Market Analyst said: ${market.answer}`)
+      if (market?.answer && market.through === st.through) lines.push(`Market Analyst said: ${market.answer.slice(0, QUOTED)}`)
     } else {
       const since = st.through - DAY
       const today = st.trades.filter((t) => t.time >= since)
@@ -183,8 +204,16 @@ export class Desk {
       lines.push(`Trades in the last day: ${today.length ? today.map((t) => `${iso(t.time)} ${t.reason} ${t.coin} at ${usd(t.price)}${t.gain ? `, ${t.gain >= 0 ? 'gain' : 'loss'} ${usd(Math.abs(t.gain))}` : ''}`).join('; ') : 'none'}.`)
       lines.push(account)
     }
-    await this.save()
-    return { schema: SCHEMA, message: lines.join('\n') }
+    const message = lines.join('\n')
+    try {
+      if (Buffer.byteLength(message) > MOST_BRIEF) throw new Error(`the ${stepId} brief is over 64 KB`)
+      await this.save()
+    } catch (e) {
+      if (before === undefined) delete st.asked[stepId]
+      else st.asked[stepId] = before
+      throw e
+    }
+    return { schema: SCHEMA, message }
   }
 
   async answer(stepId, body) {
@@ -195,11 +224,13 @@ export class Desk {
     if (body.schema !== SCHEMA) problems.push(`schema: must be ${SCHEMA}`)
     if (!['done', 'failed', 'stopped'].includes(body.status)) problems.push('status: must be done, failed or stopped')
     if (body.status === 'done' && !(typeof body.answer === 'string' && body.answer.length <= 20_000)) problems.push('answer: text of at most 20,000 characters when done')
-    if (Number.isNaN(Date.parse(body.at))) problems.push('at: an ISO 8601 time')
+    if (body.status !== 'done' && 'answer' in body) problems.push('answer: only when done')
+    const at = isoTime(body.at)
+    if (!at) problems.push('at: an ISO 8601 time')
     if (problems.length) throw new DeskError(400, problems.join('; '))
-    const entry = { at: body.at, status: body.status, ...(body.answer !== undefined && { answer: body.answer }), ...(body.model && { model: String(body.model).slice(0, 200) }) }
+    const entry = { at, through: st.through, status: body.status, ...(body.answer !== undefined && { answer: body.answer }), ...(body.model && { model: String(body.model).slice(0, 200) }) }
     st.answers[stepId] = keepLast([...(st.answers[stepId] ?? []), entry], KEEP.answers)
-    if (body.status === 'done') st.feed = keepLast([...st.feed, { at: body.at, bot: step.bot, text: body.answer.slice(0, 2000) }], KEEP.feed)
+    if (body.status === 'done') st.feed = keepLast([...st.feed, { at, bot: step.bot, text: body.answer.slice(0, QUOTED) }], KEEP.feed)
     await this.save()
   }
 
@@ -274,8 +305,14 @@ export class Desk {
 
   pending() { return { schema: SCHEMA, change: this.state?.pending ?? null } }
 
-  async proposeSettings(strategy) {
+  #noneWaiting() {
     const st = this.#ready()
+    if (st.pending) throw new DeskError(409, 'A change is already waiting for Approve in Mux Bot.')
+    return st
+  }
+
+  async proposeSettings(strategy) {
+    const st = this.#noneWaiting()
     const problems = strategyProblems(strategy)
     if (problems.length) throw new DeskError(400, problems.join('; '))
     st.pending = {
@@ -287,7 +324,7 @@ export class Desk {
   }
 
   async proposePrompt(role, text) {
-    const st = this.#ready()
+    const st = this.#noneWaiting()
     if (!TEAM.bots.some((b) => b.role === role)) throw new DeskError(400, `role: no bot ${role}`)
     if (typeof text !== 'string' || !text.trim() || text.length > 20_000) throw new DeskError(400, 'text: at most 20,000 characters, not empty')
     st.pending = {

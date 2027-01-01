@@ -20,9 +20,11 @@ async function serve() {
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const base = `http://127.0.0.1:${server.address().port}/api/`
-  const call = async (p, body) => {
-    const res = await fetch(base + p, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) })
-    return { status: res.status, body: res.status === 204 ? null : await res.json() }
+  const call = async (p, body, headers = {}) => {
+    const res = await fetch(base + p, body === undefined ? { headers } : {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    })
+    return { status: res.status, body: await res.json() }
   }
   return { desk, dataDir, call, later: (s) => { now += s }, close: () => server.close() }
 }
@@ -48,7 +50,7 @@ test('a tick runs the finished hours, once, and the loop goes round', async () =
   const brief = await d.call('brief/market')
   assert.match(brief.body.message, /made-up sample data/)
   assert.ok((await d.call('brief/market')).body.skip, 'nothing new until the next hour')
-  assert.equal((await d.call('answer/market', { schema: 1, at: '2026-06-01T12:30:05Z', status: 'done', answer: 'SAMPLE-A fell 2%.' })).status, 204)
+  assert.equal((await d.call('answer/market', { schema: 1, at: '2026-06-01T12:30:05Z', status: 'done', answer: 'SAMPLE-A fell 2%.' })).status, 200)
   assert.match((await d.call('brief/risk')).body.message, /Market Analyst said: SAMPLE-A fell 2%/)
   assert.equal((await d.call('answer/risk', { schema: 1, at: 'x', status: 'maybe' })).status, 400)
   const board = (await d.call('dashboard')).body
@@ -89,7 +91,7 @@ test('a strategy change waits for Approve, with a replay', async () => {
   assert.equal((await d.call('settings')).body.strategy.lossLimitPercent, strategy.lossLimitPercent, 'not applied yet')
   const replay = (await d.call('replay', { schema: 1, change: change.id })).body
   assert.ok(Number.isFinite(replay.current.change) && Number.isFinite(replay.proposed.change))
-  assert.equal((await d.call(`pending/${change.id}/apply`, {})).status, 204)
+  assert.equal((await d.call(`pending/${change.id}/apply`, {})).status, 200)
   assert.equal((await d.call('settings')).body.strategy.lossLimitPercent, 10)
   assert.equal((await d.call('pending')).body.change, null)
   d.close()
@@ -101,5 +103,64 @@ test('a prompt change is a file for Mux Bot to save', async () => {
   assert.equal((await d.call('prompts/nobody', { text: 'x' })).status, 400)
   const { change } = (await d.call('prompts/reviewer', { text: 'Be brief.' })).body
   assert.deepEqual(change.files, [{ path: '.darkmux/roles/reviewer.md', text: 'Be brief.' }])
+  d.close()
+})
+
+test('requests from another site, or that are not JSON, are refused', async () => {
+  const d = await serve()
+  const at = new Date(NOW * 1000).toISOString()
+  const other = await d.call('tick', { schema: 1, at }, { origin: 'https://example.com' })
+  assert.equal(other.status, 403)
+  assert.equal(other.body.schema, 1)
+  assert.equal((await d.call('tick', { schema: 1, at }, { 'content-type': 'text/plain' })).status, 415)
+  assert.equal((await d.call('team', undefined, { origin: 'https://example.com' })).status, 403)
+  assert.equal((await d.call('nope')).body.schema, 1, 'errors carry the schema')
+  d.close()
+})
+
+test('saves that overlap all land, and nothing asked is lost', async () => {
+  const d = await serve()
+  await d.call('tick', { schema: 1, at: new Date(NOW * 1000).toISOString() })
+  const all = await Promise.all([
+    d.call('brief/market'), d.call('brief/risk'), d.call('brief/review'),
+    d.call('answer/market', { schema: 1, at: '2026-06-01T12:30:05Z', status: 'done', answer: 'Calm.' }),
+    d.call('tick', { schema: 1, at: new Date(NOW * 1000).toISOString() }),
+  ])
+  for (const r of all) assert.equal(r.status, 200, JSON.stringify(r.body))
+  const saved = JSON.parse(await readFile(path.join(d.dataDir, 'desk.json'), 'utf8'))
+  assert.deepEqual(Object.keys(saved.asked).sort(), ['market', 'review', 'risk'])
+  d.close()
+})
+
+test('Risk Watch gets the moves it is asked about, and only this check\'s analysis', async () => {
+  const d = await serve()
+  await d.call('tick', { schema: 1, at: new Date(NOW * 1000).toISOString() })
+  await d.call('brief/market')
+  await d.call('answer/market', { schema: 1, at: '2026-06-01T12:30:05Z', status: 'done', answer: 'Old news.' })
+  d.later(3600)
+  await d.call('tick', { schema: 1, at: new Date((NOW + 3600) * 1000).toISOString() })
+  const risk = (await d.call('brief/risk')).body.message
+  assert.match(risk, /Moves: SAMPLE-A/)
+  assert.doesNotMatch(risk, /Old news/, 'the analyst has not answered this hour')
+  d.close()
+})
+
+test('answers are kept in UTC and only a done run has an answer', async () => {
+  const d = await serve()
+  await d.call('tick', { schema: 1, at: new Date(NOW * 1000).toISOString() })
+  assert.equal((await d.call('answer/market', { schema: 1, at: '2026-06-01T14:30:05+02:00', status: 'failed', answer: 'x' })).status, 400)
+  assert.equal((await d.call('answer/market', { schema: 1, at: 1780000000, status: 'failed' })).status, 400)
+  await d.call('answer/market', { schema: 1, at: '2026-06-01T14:30:05+02:00', status: 'done', answer: 'Calm.' })
+  assert.equal((await d.call('dashboard')).body.feed[0].at, '2026-06-01T12:30:05.000Z')
+  d.close()
+})
+
+test('a second change waits for the first', async () => {
+  const d = await serve()
+  await d.call('tick', { schema: 1, at: new Date(NOW * 1000).toISOString() })
+  const { strategy } = (await d.call('settings')).body
+  assert.equal((await d.call('settings', { strategy: { ...strategy, lossLimitPercent: 15 } })).status, 200)
+  assert.equal((await d.call('prompts/reviewer', { text: 'New prompt.' })).status, 409)
+  assert.equal((await d.call('replay', { schema: 2, change: 'x' })).status, 400)
   d.close()
 })

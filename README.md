@@ -11,7 +11,7 @@ The desk is a normal project: ask its bot to change a rule, a chart or what a bo
 ## How it fits together
 
 - **This project** runs the rules, keeps the simulated account, writes each bot's brief and the dashboard's data, and serves its pages: the desk, the strategy, and what the bots are told. Its API follows [TEAM.md](https://github.com/kstrat2001/muxbot-templates/blob/main/TEAM.md).
-- **darkmux** runs each bot as a role from `.darkmux/roles`, with the permissions of the role it extends (`advisor`: no tools, no network).
+- **darkmux** runs each bot as a role from `.darkmux/roles`, with the permissions of the role it extends (`advisor`: no tools, no network). The bots need a darkmux that has the `advisor` role and project roles; until then the desk's rules still run and its pages work, but the bots don't answer.
 - **Mux Bot** runs the schedule, draws the dashboard, and asks for your Approve before a strategy or prompt change takes effect.
 
 ## The rules

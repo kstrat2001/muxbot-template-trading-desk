@@ -10,7 +10,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PROMISES = /\b(profits?|profitable|proven|safe|safely|win rate|guaranteed?|risk-free)\b/i
 
 test('what people read never promises a result', async () => {
-  const files = ['README.md', 'DISCLAIMER.md', ...(await readdir(path.join(root, 'src'))).map((f) => `src/${f}`),
+  const files = ['README.md', 'DISCLAIMER.md', 'PLAYBOOK.md', ...(await readdir(path.join(root, 'src'))).map((f) => `src/${f}`),
     ...(await readdir(path.join(root, '.darkmux', 'roles'))).map((f) => `.darkmux/roles/${f}`), 'server/desk.js']
   for (const file of files) {
     const text = await readFile(path.join(root, file), 'utf8')
