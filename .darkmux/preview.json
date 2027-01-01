@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.0",
+  "command": "npm run dev",
+  "env": { "PORT": "{port}", "HOST": "0.0.0.0", "VITE_HMR_PORT": "{hmrPort}" },
+  "ready": { "http": "/api/team" },
+  "install": { "command": "npm ci --no-audit --no-fund", "unless_exists": "node_modules" }
+}

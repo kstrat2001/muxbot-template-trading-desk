@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0",
+  "id": "risk-watch",
+  "extends": "advisor",
+  "description": "Says whether the desk is close to its limits and what to watch."
+}
