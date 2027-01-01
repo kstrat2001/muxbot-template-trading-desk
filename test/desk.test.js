@@ -9,6 +9,7 @@ import { Desk } from '../server/desk.js'
 import { handleApi } from '../server/api.js'
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const DARKMUX_ROLES = ['advisor', 'analyst', 'code-reviewer', 'coder', 'crawler', 'design-reviewer', 'pr-reviewer', 'radio-host', 'radio-router', 'researcher', 'reviewer', 'test-designer', 'tool-bench']
 const NOW = Date.UTC(2026, 5, 1, 12, 30) / 1000
 
 async function serve() {
@@ -36,6 +37,8 @@ test('the team names roles the project ships', async () => {
     const role = JSON.parse(await readFile(path.join(root, '.darkmux', 'roles', `${bot.role}.json`), 'utf8'))
     assert.equal(role.id, bot.role)
     assert.equal(role.extends, 'advisor')
+    // Why: darkmux refuses a project role named like one of its own (darkmux #4057).
+    assert.ok(!DARKMUX_ROLES.includes(bot.role), `${bot.role} is a darkmux role's name`)
     for (const key of ['tool_palette', 'role_family', 'prompt_path']) assert.ok(!(key in role), `${bot.role} sets ${key}`)
   }
   for (const step of body.steps) assert.ok(body.bots.some((b) => b.role === step.bot))
@@ -101,8 +104,8 @@ test('a prompt change is a file for Mux Bot to save', async () => {
   const d = await serve()
   await d.call('tick', { schema: 1, at: new Date(NOW * 1000).toISOString() })
   assert.equal((await d.call('prompts/nobody', { text: 'x' })).status, 400)
-  const { change } = (await d.call('prompts/reviewer', { text: 'Be brief.' })).body
-  assert.deepEqual(change.files, [{ path: '.darkmux/roles/reviewer.md', text: 'Be brief.' }])
+  const { change } = (await d.call('prompts/desk-reviewer', { text: 'Be brief.' })).body
+  assert.deepEqual(change.files, [{ path: '.darkmux/roles/desk-reviewer.md', text: 'Be brief.' }])
   d.close()
 })
 
@@ -160,7 +163,7 @@ test('a second change waits for the first', async () => {
   await d.call('tick', { schema: 1, at: new Date(NOW * 1000).toISOString() })
   const { strategy } = (await d.call('settings')).body
   assert.equal((await d.call('settings', { strategy: { ...strategy, lossLimitPercent: 15 } })).status, 200)
-  assert.equal((await d.call('prompts/reviewer', { text: 'New prompt.' })).status, 409)
+  assert.equal((await d.call('prompts/desk-reviewer', { text: 'New prompt.' })).status, 409)
   assert.equal((await d.call('replay', { schema: 2, change: 'x' })).status, 400)
   d.close()
 })
